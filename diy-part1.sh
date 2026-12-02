@@ -763,6 +763,75 @@ PYEOF
 fi
 
 # ─────────────────────────────────────────────
+# mac80211 backports 与 Linux 6.18.66 内核 API 适配
+#
+# 背景（2026-12-03 wh3000 #71 / wh3000pro #72）：
+#   两台设备都在「编译固件」步骤失败，同一个根因：
+#     package/kernel/mac80211/compile
+#     backports-6.18.39 net/wireless/core.c:1674
+#     error: too few arguments to function 'wireless_nlevent_flush'
+#   内核已升到 6.18.66，其 include/net/iw_handler.h 把
+#     wireless_nlevent_flush(void) 改成了
+#     wireless_nlevent_flush(struct net *net)（6.18.66 引入，
+#     6.18.65 及之前仍是无参版），而 backports 6.18.39 的
+#     cfg80211_netdev_notifier_call 还按旧签名无参调用。
+#   上游主线内核 6.18.66 的同一位置已改为
+#     wireless_nlevent_flush(dev_net(dev))，照此修复。
+#
+# 修法：
+#   给 LEDE 的 mac80211 包加一个 patches/build 补丁
+#   （与上游 503-backports-adapt-stable-wireless-apis.patch
+#   同一机制，Build/Prepare 时由 patch-kernel.sh 打上）：
+#   6.18.66+ 传 dev_net(dev)，更老内核保留无参调用，
+#   不改变任何功能，只适配内核头文件的新签名。
+#   幂等：补丁文件已存在则跳过；上游已修（patches 里已有
+#   wireless_nlevent_flush 相关补丁）则跳过；
+#   backports 版本不是 6.18.39 时只警告不写补丁，避免
+#   上下文对不上导致 Build/Prepare 失败（届时按实际日志复查）。
+# ─────────────────────────────────────────────
+
+echo ""
+echo ">>> 检查 mac80211 backports 与内核 6.18.66 的兼容性"
+
+MAC80211_PATCH_DIR="package/kernel/mac80211/patches/build"
+MAC80211_FIX_PATCH="$MAC80211_PATCH_DIR/999-fix-wireless-nlevent-flush-6.18.66.patch"
+
+if grep -rq "wireless_nlevent_flush" "$MAC80211_PATCH_DIR" 2>/dev/null; then
+
+    echo ">>> 上游 mac80211 已处理 wireless_nlevent_flush，无需补丁"
+
+elif ! grep -q '^PKG_VERSION:=6.18.39$' package/kernel/mac80211/Makefile; then
+
+    echo ">>> [WARN] backports 版本不是 6.18.39，跳过 wireless_nlevent_flush 补丁"
+    echo ">>> [WARN] 请按实际编译日志复查该版本是否仍需适配"
+
+else
+
+    mkdir -p "$MAC80211_PATCH_DIR"
+
+    cat > "$MAC80211_FIX_PATCH" << 'PATCHEOF'
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -1661,7 +1661,11 @@
+ 		return NOTIFY_DONE;
+ 	}
+ 
+-	wireless_nlevent_flush();
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 66)
++	wireless_nlevent_flush(dev_net(dev));
++#else
++	wireless_nlevent_flush();
++#endif
+ 
+ 	return NOTIFY_OK;
+ }
+PATCHEOF
+
+    echo ">>> mac80211 wireless_nlevent_flush 补丁已写入：$MAC80211_FIX_PATCH"
+
+fi
+
+# ─────────────────────────────────────────────
 # 不再修改 crypto.mk
 #
 # 原来的 Fix-4 针对 Linux 6.18.49+
