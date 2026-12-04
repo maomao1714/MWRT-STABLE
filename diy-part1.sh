@@ -784,10 +784,16 @@ fi
 #   同一机制，Build/Prepare 时由 patch-kernel.sh 打上）：
 #   6.18.66+ 传 dev_net(dev)，更老内核保留无参调用，
 #   不改变任何功能，只适配内核头文件的新签名。
-#   幂等：补丁文件已存在则跳过；上游已修（patches 里已有
-#   wireless_nlevent_flush 相关补丁）则跳过；
+#   幂等：补丁文件已存在则跳过；上游已修（patches/build 或
+#   patches-common 里已有 wireless_nlevent_flush 相关补丁）则跳过；
 #   backports 版本不是 6.18.39 时只警告不写补丁，避免
 #   上下文对不上导致 Build/Prepare 失败（届时按实际日志复查）。
+#   注意（2026-12-05 wh3000pro #76）：上游 LEDE 在 cd2addbf
+#   （mac80211: fix cfg80211 build with netns-scoped WEXT flush）
+#   把同款修复放进了 patches-common/100-*.patch；若只检查
+#   patches/build 会漏检，本补丁先打上会改掉同一行，导致上游
+#   补丁 Hunk #1 FAILED（net/wireless/core.c:1661 上下文对不上）
+#   而整个 mac80211 编译失败，故两个目录都要检查。
 # ─────────────────────────────────────────────
 
 echo ""
@@ -795,8 +801,12 @@ echo ">>> 检查 mac80211 backports 与内核 6.18.66 的兼容性"
 
 MAC80211_PATCH_DIR="package/kernel/mac80211/patches/build"
 MAC80211_FIX_PATCH="$MAC80211_PATCH_DIR/999-fix-wireless-nlevent-flush-6.18.66.patch"
+# 上游的同款修复可能放在 patches/build 或 patches-common（LEDE cd2addbf
+# 放在 patches-common/100-cfg80211-handle-netns-scoped-wext-flush.patch），
+# 两个目录都要查，否则本补丁会先改掉同一行、导致上游补丁打不上。
+MAC80211_PATCH_COMMON_DIR="package/kernel/mac80211/patches-common"
 
-if grep -rq "wireless_nlevent_flush" "$MAC80211_PATCH_DIR" 2>/dev/null; then
+if grep -rq "wireless_nlevent_flush" "$MAC80211_PATCH_DIR" "$MAC80211_PATCH_COMMON_DIR" 2>/dev/null; then
 
     echo ">>> 上游 mac80211 已处理 wireless_nlevent_flush，无需补丁"
 
