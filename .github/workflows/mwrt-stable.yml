@@ -40,6 +40,17 @@ env:
   LEDE_DIR: "openwrt"
   MAKE_JOBS: 4
   TZ: "Asia/Shanghai"
+  # CURL_OPTIONS（2026-12-05 wh3000 #75 根因）：
+  # LEDE scripts/download.pl 的 curl 命令本身就拼上 $CURL_OPTIONS；
+  # #75 在「下载源码包」步骤卡住：tools/gmp 的 gmp-6.3.0.tar.gz 从
+  # mirrors.aliyun.com 以约 19 B/s 细流下载，6 小时只拿到 410KB/3254KB，
+  # 而 curl 只有 --connect-timeout 20 --retry 5，没有速度下限和总超时，
+  # 细流不断就永不放弃，最终撞上任务 360 分钟上限被取消，编译一步都没跑成。
+  # --speed-limit 1024 --speed-time 60：速度低于 1KB/s 持续 60 秒即中断，
+  # download.pl 随即换下一个镜像；--max-time 900 是单次尝试的兜底上限。
+  # 不改变任何软件包功能，只给源码下载加防卡死限制（本地已验证：
+  # 同样参数的 curl 对 10 B/s 细流 3 秒即报 exit 28 中断）。
+  CURL_OPTIONS: "--max-time 900 --speed-limit 1024 --speed-time 60"
 
 jobs:
   build:
@@ -998,6 +1009,7 @@ jobs:
 
       - name: "📥 下载源码包"
         shell: bash
+        timeout-minutes: 60
         run: |
           set -Eeuo pipefail
 
