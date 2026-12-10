@@ -855,6 +855,56 @@ fi
 echo ">>> 跳过历史 libpoly1305.ko 补丁"
 
 # ─────────────────────────────────────────────
+# APK 依赖版本归一化（2026-12-11 wh3000 #83 / wh3000pro #84）
+#
+# 现象：
+#   两台都在打包 wpad-openssl 时失败：
+#     ERROR: info field 'depends' has invalid value:
+#       dependency format is invalid
+#   apk mkpkg 的 depends 里是
+#     hostapd-common=2024-09-15-5ace39b0-r1
+#   而 hostapd-common 包本身的版本经 scripts/apk-version.sh
+#   归一化后是 2024.09.15~5ace39b0-r1。
+#
+# 根因：
+#   上游 include/package-ipkg.mk 的 ApkDepends 只给依赖约束
+#   补 -r 后缀，没有像 apk-version.sh 那样把日期型版本
+#   （YYYY-MM-DD-<hash>）归一化成 apk 合法格式
+#   （YYYY.MM.DD~<hash>），新版 apk 直接拒绝打包。
+#   hostapd 的 EXTRA_DEPENDS 正是这种日期型钉版，
+#   其他同类钉版也会撞上，所以修在 ApkDepends 这一处。
+#
+# 修法：
+#   给 ApkDepends 的 sed 加两条与 apk-version.sh 对齐的
+#   归一化：日期 YYYY-MM-DD -> YYYY.MM.DD；
+#   -<7位以上十六进制>-rN -> ~<hash>-rN。
+#   已是合法格式的约束（kernel=6.18.67~<hash>-r1、
+#   ucode>=2022.03.22 等）不受影响，不改变任何功能。
+#   幂等：已含归一化表达式则跳过；上游改了 ApkDepends
+#   原文导致对不上时只警告不硬改，按实际日志复查。
+# ─────────────────────────────────────────────
+
+echo ">>> 检查 APK 依赖版本归一化"
+
+python3 - << 'PYEOF'
+import pathlib
+path = pathlib.Path("include/package-ipkg.mk")
+text = path.read_text()
+old = r"s/([<>=][^ ]*)-([0-9]+)( |$$)/\1-r\2\3/g"
+new = (r"s/([<>=][0-9]{4})-([0-9]{2})-([0-9]{2})/\1.\2.\3/g; "
+       + old
+       + r"; s/-([0-9a-f]{7,})(-r[0-9]+)( |$$)/~\1\2\3/g")
+if "[0-9]{4}" in text:
+    print(">>> 上游 ApkDepends 已含日期归一化，无需补丁")
+elif text.count(old) == 1:
+    path.write_text(text.replace(old, new))
+    print(">>> APK 依赖版本归一化补丁已写入 include/package-ipkg.mk")
+else:
+    print(">>> [WARN] ApkDepends 原文与预期不符，跳过归一化补丁")
+    print(">>> [WARN] 请按实际编译日志复查上游是否已改此逻辑")
+PYEOF
+
+# ─────────────────────────────────────────────
 # 完成
 # ─────────────────────────────────────────────
 
