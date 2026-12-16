@@ -942,6 +942,20 @@ PYEOF
 #   内核是否自带 ovpn 二选一。不改变任何软件包功能。
 #   幂等：已含 dep_term 则跳过；上游改了这几行
 #   原文导致对不上时只警告不硬改，按实际日志复查。
+#
+# 第二版（2026-12-17 wh3000 #94）：
+#   第一版 dep_and 沿用上游的 subst 空格转逗号拼
+#   $(and ...) 的写法，但 $$(call dep_term,...)
+#   里 call 后面的空格也被 subst 换成了逗号，
+#   变成 $(call,dep_term,...)，求值恒为空，
+#   结果所有条件依赖全被丢弃：runc 的
+#   +KERNEL_SECCOMP_FILTER:libseccomp 没进依赖，
+#   打包时报 missing libseccomp.so.2。
+#   改法：dep_term 恒返回 y/n（不返回空，避免
+#   foreach 把空项吞掉），dep_and 直接看结果里
+#   有没有 n，不再拼 $(and ...)。本地 make 实测
+#   runc、ovpn 两种 DCO 状态、+!COND、||、多依赖
+#   真值表均正确。
 # ─────────────────────────────────────────────
 
 echo ">>> 检查条件依赖取反逻辑"
@@ -961,9 +975,11 @@ replacements = [
         "dep_and=dep_and_res:=$$(and $(subst $(space),$(comma),"
         "$(foreach cond,$(subst &&, ,$(1)),$$(CONFIG_$(cond)))))",
         "dep_term=$(if $(filter !%,$(1)),"
-        "$(if $(CONFIG_$(patsubst !%,%,$(1))),,y),$(CONFIG_$(1)))\n"
-        "dep_and=dep_and_res:=$$(and $(subst $(space),$(comma),"
-        "$(foreach cond,$(subst &&, ,$(1)),$$(call dep_term,$(cond)))))",
+        "$(if $(CONFIG_$(patsubst !%,%,$(1))),n,y),"
+        "$(if $(CONFIG_$(1)),y,n))\n"
+        "dep_and=dep_and_res:=$(if $(filter n,"
+        "$(foreach cond,$(subst &&, ,$(1)),"
+        "$(call dep_term,$(cond)))),,y)",
     ),
     (
         "dep_if=$(if $(findstring !,$(1)),"
