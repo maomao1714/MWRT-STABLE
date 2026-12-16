@@ -905,6 +905,85 @@ else:
 PYEOF
 
 # ─────────────────────────────────────────────
+# 条件依赖取反逻辑（2026-12-17 wh3000 #92 / wh3000pro #93）
+#
+# 现象：
+#   两台都在最后 package/install 阶段失败：
+#     ERROR: unable to select packages:
+#       kmod-ovpn-backports (no such package):
+#         required by: openvpn-openssl-2.7.4-r6[kmod-ovpn-backports]
+#   固件本身已编完。配置里 DCO 是关的
+#   （# CONFIG_OPENVPN_openssl_ENABLE_DCO is not set，
+#   openvpn 实际也是 --disable-dco 编译），
+#   内核 6.18 又自带 ovpn，kmod-ovpn-backports 因
+#   @!OVPN_IN_TREE 不可用，本就不该出现在依赖里。
+#
+# 根因：
+#   上游 packages feed 的 openvpn 依赖写的是
+#     +(OPENVPN_$(1)_ENABLE_DCO&&OVPN_IN_TREE):kmod-ovpn
+#     +(OPENVPN_$(1)_ENABLE_DCO&&!OVPN_IN_TREE):kmod-ovpn-backports
+#   而 include/package-ipkg.mk 的 filter_deps 处理取反有 bug：
+#   dep_rem 先把条件里的 ! 全部删掉，dep_if 再看原条件里
+#   有没有 !，有就把整个条件取反。于是
+#   (ENABLE_DCO && !OVPN_IN_TREE) 被算成
+#   NOT(ENABLE_DCO && OVPN_IN_TREE)，DCO 关闭时反而为真，
+#   kmod-ovpn-backports 被硬塞进 openvpn 的 apk 依赖，
+#   但这个包在 6.18 下根本不存在，安装阶段直接失败。
+#   同类复合条件（&& 里带 !）都会中招，所以修在
+#   filter_deps 这一处，不去改 openvpn 的依赖写法。
+#
+# 修法：
+#   dep_rem 不再删 !；新增 dep_term 逐项求值，
+#   !COND 在 COND 未启用时为真、否则为假；
+#   dep_and 改用 dep_term；dep_if 统一走 dep_pos，
+#   不再对整个条件取反。原来的 +!COND:pkg 写法
+#   行为不变，复合条件恢复本意：
+#   DCO 关时两个 ovpn 包都不进依赖，DCO 开时按
+#   内核是否自带 ovpn 二选一。不改变任何软件包功能。
+#   幂等：已含 dep_term 则跳过；上游改了这几行
+#   原文导致对不上时只警告不硬改，按实际日志复查。
+# ─────────────────────────────────────────────
+
+echo ">>> 检查条件依赖取反逻辑"
+
+python3 - << 'PYEOF'
+import pathlib
+path = pathlib.Path("include/package-ipkg.mk")
+text = path.read_text()
+replacements = [
+    (
+        "dep_rem=$(subst !,,$(subst $(strip $(PARENL)),,"
+        "$(subst $(strip $(PARENR)),,$(word 1,$(call dep_split,$(1))))))",
+        "dep_rem=$(subst $(strip $(PARENL)),,"
+        "$(subst $(strip $(PARENR)),,$(word 1,$(call dep_split,$(1)))))",
+    ),
+    (
+        "dep_and=dep_and_res:=$$(and $(subst $(space),$(comma),"
+        "$(foreach cond,$(subst &&, ,$(1)),$$(CONFIG_$(cond)))))",
+        "dep_term=$(if $(filter !%,$(1)),"
+        "$(if $(CONFIG_$(patsubst !%,%,$(1))),,y),$(CONFIG_$(1)))\n"
+        "dep_and=dep_and_res:=$$(and $(subst $(space),$(comma),"
+        "$(foreach cond,$(subst &&, ,$(1)),$$(call dep_term,$(cond)))))",
+    ),
+    (
+        "dep_if=$(if $(findstring !,$(1)),"
+        "$(call dep_neg,$(1)),$(call dep_pos,$(1)))",
+        "dep_if=$(call dep_pos,$(1))",
+    ),
+]
+if "dep_term" in text:
+    print(">>> 上游 filter_deps 已含 dep_term，无需补丁")
+elif all(text.count(old) == 1 for old, _ in replacements):
+    for old, new in replacements:
+        text = text.replace(old, new)
+    path.write_text(text)
+    print(">>> 条件依赖取反补丁已写入 include/package-ipkg.mk")
+else:
+    print(">>> [WARN] filter_deps 原文与预期不符，跳过取反补丁")
+    print(">>> [WARN] 请按实际编译日志复查上游是否已改此逻辑")
+PYEOF
+
+# ─────────────────────────────────────────────
 # 完成
 # ─────────────────────────────────────────────
 
