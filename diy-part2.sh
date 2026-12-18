@@ -1670,3 +1670,70 @@ PYEOF
 fi
 
 echo ">>> [json_overview] 容错补丁段完成"
+
+
+# ════════════════════════════════════════════════════════════
+# dockerd / docker 的 PKG_GIT_SHORT_COMMIT 校验容错补丁
+#
+# 上游 packages feed 的 dockerd、docker 在 Build/Prepare 里会
+# 联网 git fetch github.com/moby/moby（docker 为 docker/cli）
+# 取 tag 的短提交号，与 Makefile 里的 PKG_GIT_SHORT_COMMIT
+# 比对。编译机当时连不上 github.com（Connection refused）时
+# 取到的期望值为空，比对必然失败，整个编译中断
+# （2026-12-19 wh3000 #98 即因此失败）。
+# 源码包本身下载时已按 PKG_HASH 校验完整性，这个联网比对
+# 只是额外确认。补丁改为：期望值为空（联网失败）时跳过
+# 比对；取到值但不一致时仍按上游逻辑报错退出。
+# 不改变任何软件包/插件功能。
+# ════════════════════════════════════════════════════════════
+
+echo ">>> [docker-git-commit] 给 dockerd/docker 校验打容错补丁..."
+
+cat > /tmp/patch_docker_git_commit.py << 'PYEOF'
+import sys
+
+path = sys.argv[1]
+
+try:
+    with open(path, "r") as f:
+        content = f.read()
+except FileNotFoundError:
+    print("WARN: not found: %s, skip patch" % path)
+    sys.exit(0)
+
+# MWRT容错：期望值为空（联网取不到）时跳过比对
+if '-n "$$$${EXPECTED_PKG_GIT_SHORT_COMMIT}"' in content:
+    print("SKIP: patch already applied: %s" % path)
+    sys.exit(0)
+
+old = '\tif [ "$$$${EXPECTED_PKG_GIT_SHORT_COMMIT}" != "$(strip $(PKG_GIT_SHORT_COMMIT))" ]; then \\'
+new = '\tif [ -n "$$$${EXPECTED_PKG_GIT_SHORT_COMMIT}" ] && [ "$$$${EXPECTED_PKG_GIT_SHORT_COMMIT}" != "$(strip $(PKG_GIT_SHORT_COMMIT))" ]; then \\'
+
+if old not in content:
+    print("WARN: target code not matched in %s, upstream may have changed, skip patch" % path)
+    sys.exit(0)
+
+content = content.replace(old, new, 1)
+
+with open(path, "w") as f:
+    f.write(content)
+
+print("Patch OK: %s" % path)
+PYEOF
+
+for _DOCKER_MK in \
+    feeds/packages/utils/dockerd/Makefile \
+    feeds/packages/utils/docker/Makefile
+do
+    if [ ! -f "$_DOCKER_MK" ]; then
+        echo ">>> [WARN] 未找到 $_DOCKER_MK，跳过容错补丁"
+    elif python3 /tmp/patch_docker_git_commit.py "$_DOCKER_MK"; then
+        echo ">>> [OK] $_DOCKER_MK 容错补丁处理完成"
+    else
+        echo ">>> [WARN] $_DOCKER_MK 容错补丁未应用，脚本继续执行"
+    fi
+done
+
+rm -f /tmp/patch_docker_git_commit.py
+
+echo ">>> [docker-git-commit] 容错补丁段完成"
