@@ -1000,6 +1000,72 @@ else:
 PYEOF
 
 # ─────────────────────────────────────────────
+# kmod-lib-xor 新模块名（2026-12-21 wh3000 #101 / wh3000pro #102）
+#
+# 现象：
+#   两台都在「编译固件」步骤打包 kmod-lib-xor 时失败：
+#     Package kmod-lib-xor is missing dependencies
+#       for the following libraries:
+#     xor-neon-arm64.ko
+#
+# 根因：
+#   内核 6.18.69 把 arm64 的 NEON XOR 模块改名为
+#   arch/arm64/lib/xor-neon-arm64.ko（日志中
+#   LD [M] arch/arm64/lib/xor-neon-arm64.o），
+#   crypto/xor.ko 依赖它。而上游
+#   package/kernel/linux/modules/lib.mk 的 lib-xor
+#   只检查旧名 xor-neon.ko，查不到就走 else 分支、
+#   只打包 crypto/xor.ko，依赖检查发现缺
+#   xor-neon-arm64.ko 直接报错。
+#
+# 修法：
+#   给 lib-xor 加一个 xor-neon-arm64.ko 分支，
+#   把新模块一并打包并加入 AUTOLOAD；旧名分支和
+#   无 NEON 分支保持原样，不改变任何软件包功能，
+#   只是把本该进包的模块收进来。
+#   幂等：已含 xor-neon-arm64 则跳过；上游改了
+#   lib-xor 原文导致对不上时只警告不硬改，
+#   按实际日志复查。
+# ─────────────────────────────────────────────
+
+echo ">>> 检查 kmod-lib-xor 模块名适配"
+
+python3 - << 'PYEOF'
+import pathlib
+path = pathlib.Path("package/kernel/linux/modules/lib.mk")
+text = path.read_text()
+old = (
+    "ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko),)\n"
+    "  FILES:= \\\n"
+    "    $(LINUX_DIR)/crypto/xor.ko \\\n"
+    "    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko\n"
+    "  AUTOLOAD:=$(call AutoProbe,xor-neon xor)\n"
+    "else\n"
+)
+new = (
+    "ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko),)\n"
+    "  FILES:= \\\n"
+    "    $(LINUX_DIR)/crypto/xor.ko \\\n"
+    "    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko\n"
+    "  AUTOLOAD:=$(call AutoProbe,xor-neon xor)\n"
+    "else ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon-arm64.ko),)\n"
+    "  FILES:= \\\n"
+    "    $(LINUX_DIR)/crypto/xor.ko \\\n"
+    "    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon-arm64.ko\n"
+    "  AUTOLOAD:=$(call AutoProbe,xor-neon-arm64 xor)\n"
+    "else\n"
+)
+if "xor-neon-arm64" in text:
+    print(">>> 上游 lib-xor 已含 xor-neon-arm64，无需补丁")
+elif text.count(old) == 1:
+    path.write_text(text.replace(old, new))
+    print(">>> kmod-lib-xor 模块名补丁已写入 package/kernel/linux/modules/lib.mk")
+else:
+    print(">>> [WARN] lib-xor 原文与预期不符，跳过模块名补丁")
+    print(">>> [WARN] 请按实际编译日志复查上游是否已改此逻辑")
+PYEOF
+
+# ─────────────────────────────────────────────
 # 完成
 # ─────────────────────────────────────────────
 
